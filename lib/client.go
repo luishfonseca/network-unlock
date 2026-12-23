@@ -14,7 +14,7 @@ import (
 
 // Register deposits a secret share on the server over the trusted internal network.
 // It binds to `from` so the server can later verify our internal IP during unlock.
-// Returns the server's certificate for mTLS pinning.
+// Returns the server's certificate for mTLS pinning and unlock IP discovery.
 func Register(ctx context.Context, from net.IP, addr string, fingerprint [32]byte, secret []byte) ([]byte, error) {
 	secretBuf := bytes.NewBuffer(bytes.Clone(secret))
 	fp := hex.EncodeToString(fingerprint[:])
@@ -23,8 +23,8 @@ func Register(ctx context.Context, from net.IP, addr string, fingerprint [32]byt
 		LocalAddr: &net.TCPAddr{IP: from},
 	}
 
-	if _, ok := ctx.Deadline(); ok {
-		dialer.Deadline, _ = ctx.Deadline()
+	if deadline, ok := ctx.Deadline(); ok {
+		dialer.Deadline = deadline
 	}
 
 	resp, err := (&http.Client{
@@ -52,7 +52,7 @@ func Register(ctx context.Context, from net.IP, addr string, fingerprint [32]byt
 // Unlock retrieves the server's secret share over mTLS.
 // `peer` is the server's certificate obtained during registration -- used as
 // the sole CA root, effectively pinning the server's identity.
-func Unlock(ctx context.Context, from net.IP, addr string, cert, key, peer []byte) ([]byte, error) {
+func Unlock(ctx context.Context, addr string, cert, key, peer []byte) ([]byte, error) {
 	tlsCert, err := tls.X509KeyPair(cert, key)
 	if err != nil {
 		return nil, err
@@ -64,12 +64,8 @@ func Unlock(ctx context.Context, from net.IP, addr string, cert, key, peer []byt
 	}
 
 	dialer := &net.Dialer{}
-	if from != nil {
-		dialer.LocalAddr = &net.TCPAddr{IP: from}
-	}
-
-	if _, ok := ctx.Deadline(); ok {
-		dialer.Deadline, _ = ctx.Deadline()
+	if deadline, ok := ctx.Deadline(); ok {
+		dialer.Deadline = deadline
 	}
 
 	resp, err := (&http.Client{

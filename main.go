@@ -13,7 +13,7 @@ import (
 var Version = "dev"
 
 func main() {
-	cmd := &cli.Command{
+	app := &cli.Command{
 		Commands: []*cli.Command{
 			{
 				Name:    "serve",
@@ -22,22 +22,20 @@ func main() {
 				Flags: []cli.Flag{
 					&cmd.IPFlag{
 						Required: true,
-						Name:     "internal",
-						Aliases:  []string{"int"},
+						Name:     "bind",
+						Aliases:  []string{"b"},
 					},
-					&cmd.IPFlag{
-						Name:        "external",
-						DefaultText: "public",
-						Aliases:     []string{"ext"},
+					&cli.Uint16Flag{
+						Name:  "register-port",
+						Value: 9744,
 					},
-					&cmd.IPFlag{
-						Required: true,
-						Name:     "public",
-						Aliases:  []string{"pub"},
+					&cli.Uint16Flag{
+						Name:  "unlock-port",
+						Value: 9745,
 					},
 					&cli.DurationFlag{
 						Name:  "ttl",
-						Value: time.Duration(5 * time.Minute),
+						Value: 5 * time.Minute,
 					},
 				},
 			},
@@ -46,20 +44,14 @@ func main() {
 				Aliases: []string{"p"},
 				Action:  cmd.Prepare,
 				Flags: []cli.Flag{
-					&cmd.IPFlag{
+					&cli.StringFlag{
 						Required: true,
-						Name:     "self-internal",
-						Aliases:  []string{"sint"},
+						Name:     "server",
+						Aliases:  []string{"s"},
 					},
-					&cmd.IPFlag{
-						Required: true,
-						Name:     "self-public",
-						Aliases:  []string{"spub"},
-					},
-					&cmd.IPFlag{
-						Required: true,
-						Name:     "peer-internal",
-						Aliases:  []string{"pint"},
+					&cli.Uint16Flag{
+						Name:  "register-port",
+						Value: 9744,
 					},
 					&cli.StringFlag{
 						Name:  "luks-crypt",
@@ -93,19 +85,13 @@ func main() {
 				Aliases: []string{"u"},
 				Action:  cmd.Unlock,
 				Flags: []cli.Flag{
-					&cmd.IPFlag{
-						Name:        "self-external",
-						DefaultText: "any",
-						Aliases:     []string{"sext"},
-					},
-					&cmd.IPFlag{
-						Required: true,
-						Name:     "peer-public",
-						Aliases:  []string{"ppub"},
-					},
 					&cli.StringFlag{
 						Required: true,
 						Name:     "fifo",
+					},
+					&cli.Uint16Flag{
+						Name:  "unlock-port",
+						Value: 9745,
 					},
 					&cli.StringFlag{
 						Name:  "dir",
@@ -137,17 +123,10 @@ func main() {
 				},
 			},
 		},
-		Flags: []cli.Flag{
-			&cli.Uint16Flag{
-				Name:    "port",
-				Aliases: []string{"p"},
-				Value:   9745,
-			},
-		},
 		Version: Version,
 	}
 
-	if err := cmd.Run(context.Background(), os.Args); err != nil {
+	if err := app.Run(context.Background(), os.Args); err != nil {
 		log.Fatal(err)
 	}
 }

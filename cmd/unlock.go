@@ -5,8 +5,10 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path"
+	"strconv"
 	"sync"
 	"time"
 
@@ -65,11 +67,17 @@ func Unlock(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("read %s: %w", peerPath, err)
 	}
 
+	peerIP, err := lib.ParseCertIP(peer)
+	if err != nil {
+		return fmt.Errorf("parse peer ip: %w", err)
+	}
+
 	childCtx, cancel := context.WithDeadline(ctx, time.Now().Add(cmd.Duration("timeout")))
 	defer cancel()
 
-	log.Printf("unlock: retrieving secret share from %s", cmdIP(cmd, "peer-public"))
-	shareA, err := lib.Unlock(childCtx, cmdIP(cmd, "self-external"), fmt.Sprintf("%s:%d", cmdIP(cmd, "peer-public"), cmd.Uint16("port")), cert, key, peer)
+	unlockAddr := net.JoinHostPort(peerIP.String(), strconv.Itoa(int(cmd.Uint16("unlock-port"))))
+	log.Printf("unlock: retrieving secret share from %s", unlockAddr)
+	shareA, err := lib.Unlock(childCtx, unlockAddr, cert, key, peer)
 	if err != nil {
 		return err
 	}

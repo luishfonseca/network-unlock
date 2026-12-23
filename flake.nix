@@ -19,15 +19,15 @@
     });
 
     overlays = rec {
-      networkUnlock = final: prev: {
+      networkUnlock = _final: prev: {
         networkUnlock = package prev;
       };
       default = networkUnlock;
     };
 
     nixosModules = rec {
-      server = import ./modules/server.nix inputs;
-      client = import ./modules/client.nix inputs;
+      server = ./modules/server.nix;
+      client = ./modules/client.nix;
       networkUnlock = {imports = [server client];};
       default = networkUnlock;
     };

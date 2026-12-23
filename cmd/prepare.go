@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/luishfonseca/network-unlock/lib"
@@ -16,11 +17,23 @@ import (
 )
 
 func Prepare(ctx context.Context, cmd *cli.Command) error {
-	log.Printf("prepare: generating ephemeral certificate")
+	registerAddr := net.JoinHostPort(cmd.String("server"), strconv.Itoa(int(cmd.Uint16("register-port"))))
+
+	selfInternal, err := lib.DetectSourceIP(registerAddr)
+	if err != nil {
+		return err
+	}
+
+	selfPublic, err := lib.DetectGlobalIPv6()
+	if err != nil {
+		return err
+	}
+
+	log.Printf("prepare: generating ephemeral certificate (internal=%s public=%s)", selfInternal, selfPublic)
 
 	cert, err := lib.GenerateCertificate("network-unlock-client", []net.IP{
-		cmdIP(cmd, "self-internal"),
-		cmdIP(cmd, "self-public"),
+		selfInternal,
+		selfPublic,
 	})
 	if err != nil {
 		return err
@@ -59,9 +72,8 @@ func Prepare(ctx context.Context, cmd *cli.Command) error {
 	childCtx, cancel := context.WithDeadline(ctx, time.Now().Add(cmd.Duration("timeout")))
 	defer cancel()
 
-	addr := fmt.Sprintf("%s:%d", cmdIP(cmd, "peer-internal"), cmd.Uint16("port"))
-	log.Printf("prepare: storing secret share on %s (%x)", addr, fp)
-	store["peer.crt"], err = lib.Register(childCtx, cmdIP(cmd, "self-internal"), addr, fp, shareA)
+	log.Printf("prepare: storing secret share on %s (%x)", registerAddr, fp)
+	store["peer.crt"], err = lib.Register(childCtx, selfInternal, registerAddr, fp, shareA)
 	if err != nil {
 		return err
 	}

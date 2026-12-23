@@ -1,4 +1,4 @@
-inputs: {
+{
   config,
   pkgs,
   lib,
@@ -8,33 +8,35 @@ inputs: {
 in {
   options.networkUnlock.server = with lib; {
     enable = mkEnableOption "network unlock server.";
-    package = mkPackageOption inputs.self.packages.${pkgs.stdenv.system} "networkUnlock" {};
+    package = mkOption {
+      type = types.package;
+      default = pkgs.callPackage ../. {};
+      description = "network-unlock package.";
+    };
     ttl = mkOption {
       type = types.int;
       default = 300;
     };
-    port = mkOption {
+    bind = mkOption {
+      type = types.str;
+      description = "Internal mesh IP address to listen for registration requests.";
+    };
+    registerPort = mkOption {
+      type = types.port;
+      default = 9744;
+      description = "Port for internal plain-HTTP registration requests.";
+    };
+    unlockPort = mkOption {
       type = types.port;
       default = 9745;
+      description = "Port for public mTLS unlock requests (listens on [::]).";
     };
-    internal = mkOption {
-      type = types.str;
-      description = "Internal IP address to listen for registration requests.";
-    };
-    external = mkOption {
-      type = types.str;
-      default = cfg.public;
-      description = "External IP address to listen for unlock requests. Override for NAT.";
-    };
-    public = mkOption {
-      type = types.str;
-      description = "External IP address as seen by peer.";
-    };
-    openFirewall = mkEnableOption "open the required firewall port.";
+    openFirewall = mkEnableOption "open the public unlock firewall port.";
   };
 
   config = lib.mkIf cfg.enable {
-    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [cfg.port];
+    # Only expose the public mTLS unlock port; register stays strictly on the internal mesh.
+    networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [cfg.unlockPort];
 
     systemd.services.network-unlock = {
       wantedBy = ["multi-user.target"];
@@ -57,10 +59,9 @@ in {
 
         ExecStart = lib.concatStringsSep " " [
           "${cfg.package}/bin/network-unlock serve"
-          "--internal ${cfg.internal}"
-          "--external ${cfg.external}"
-          "--public ${cfg.public}"
-          "--port ${toString cfg.port}"
+          "--bind ${cfg.bind}"
+          "--register-port ${toString cfg.registerPort}"
+          "--unlock-port ${toString cfg.unlockPort}"
           "--ttl ${toString cfg.ttl}s"
         ];
         Restart = "on-failure";

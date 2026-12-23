@@ -1,4 +1,4 @@
-inputs: {
+{
   config,
   lib,
   pkgs,
@@ -8,37 +8,31 @@ inputs: {
 in {
   options.networkUnlock.client = with lib; {
     enable = mkEnableOption "network unlock client";
-    package = mkPackageOption inputs.self.packages.${pkgs.stdenv.system} "networkUnlock" {};
+    package = mkOption {
+      type = types.package;
+      default = pkgs.callPackage ../. {};
+      description = "network-unlock package.";
+    };
     units = mkOption {
       type = types.listOf types.str;
       default = [];
-      example = ["tailscaled.service"];
-      description = "Systemd units needed for internal network connectivity";
+      example = ["nebula.service"];
+      description = "Systemd units needed for internal network connectivity.";
     };
-    port = mkOption {
+    server = mkOption {
+      type = types.str;
+      example = "sirius.mesh";
+      description = "Internal hostname or IP address of the network-unlock server.";
+    };
+    registerPort = mkOption {
+      type = types.port;
+      default = 9744;
+      description = "Port for internal plain-HTTP registration requests.";
+    };
+    unlockPort = mkOption {
       type = types.port;
       default = 9745;
-      description = "Port for the key services.";
-    };
-    self = {
-      internal = mkOption {
-        type = types.str;
-        description = "Internal IP address to register with.";
-      };
-      public = mkOption {
-        type = types.str;
-        description = "External IP address as seen by peer.";
-      };
-    };
-    peer = {
-      internal = mkOption {
-        type = types.str;
-        description = "Internal IP address to register.";
-      };
-      public = mkOption {
-        type = types.str;
-        description = "Public IP address to request keys.";
-      };
+      description = "Port for public mTLS unlock requests.";
     };
     luks = {
       crypt = mkOption {
@@ -81,7 +75,7 @@ in {
         wants = cfg.units;
         after = cfg.units;
         path = [pkgs.cryptsetup];
-        unitConfig.RequiresMountsFor = ["/boot" "/recovery"];
+        unitConfig.RequiresMountsFor = ["/boot" (builtins.dirOf cfg.luks.key)];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
@@ -93,10 +87,8 @@ in {
           ];
           ExecStop = lib.concatStringsSep " " [
             "${cfg.package}/bin/network-unlock prepare"
-            "--self-internal ${cfg.self.internal}"
-            "--self-public ${cfg.self.public}"
-            "--peer-internal ${cfg.peer.internal}"
-            "--port ${toString cfg.port}"
+            "--server ${cfg.server}"
+            "--register-port ${toString cfg.registerPort}"
             "--luks-crypt /dev/mapper/${cfg.luks.crypt}"
             "--luks-key ${cfg.luks.key}"
             "--luks-slot ${toString cfg.luks.slot}"
@@ -131,8 +123,7 @@ in {
             Type = "notify";
             ExecStart = lib.concatStringsSep " " [
               "${cfg.package}/bin/network-unlock unlock"
-              "--peer-public ${cfg.peer.public}"
-              "--port ${toString cfg.port}"
+              "--unlock-port ${toString cfg.unlockPort}"
               "--fifo ${keyFile}"
             ];
           };

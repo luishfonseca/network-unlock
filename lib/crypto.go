@@ -16,6 +16,25 @@ import (
 	"time"
 )
 
+// ParseCertIP decodes a PEM certificate and returns its first IP SAN.
+func ParseCertIP(certPEM []byte) (net.IP, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return nil, fmt.Errorf("decode certificate PEM")
+	}
+
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse certificate: %w", err)
+	}
+
+	if len(cert.IPAddresses) == 0 {
+		return nil, fmt.Errorf("certificate contains no IP SANs")
+	}
+
+	return cert.IPAddresses[0], nil
+}
+
 // https://shaneutt.com/blog/golang-ca-and-signed-cert-go/
 func GenerateCertificate(cn string, ips []net.IP) (tls.Certificate, error) {
 	serial, err := generateRandomSerial()

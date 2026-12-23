@@ -28,15 +28,71 @@ type Entry struct {
 	when   time.Time
 }
 
-var (
+// Server holds registered ephemeral shares and rotates its self-signed TLS
+// certificate automatically whenever the host's detected IPv6 changes.
+type Server struct {
 	mu     sync.Mutex
-	stored map[Fingerprint]*Entry = map[Fingerprint]*Entry{}
-)
+	stored map[Fingerprint]*Entry
+
+	certMu    sync.Mutex
+	currentIP net.IP
+	cert      tls.Certificate
+	detectIP  func() (net.IP, error)
+}
+
+func NewServer(detectIP func() (net.IP, error)) *Server {
+	return &Server{
+		stored:   map[Fingerprint]*Entry{},
+		detectIP: detectIP,
+	}
+}
+
+// EnsureCert returns a TLS certificate valid for the server's current public IP,
+// regenerating it only if the detected IP has changed.
+func (s *Server) EnsureCert() (tls.Certificate, error) {
+	ip, err := s.detectIP()
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	s.certMu.Lock()
+	defer s.certMu.Unlock()
+
+	if len(s.cert.Certificate) > 0 && s.currentIP.Equal(ip) {
+		return s.cert, nil
+	}
+
+	cert, err := GenerateCertificate("network-unlock-server", []net.IP{ip})
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+
+	if s.currentIP != nil {
+		log.Printf("serve: rotated server certificate %s -> %s", s.currentIP, ip)
+	} else {
+		log.Printf("serve: generated server certificate for %s", ip)
+	}
+
+	s.currentIP = ip
+	s.cert = cert
+	return cert, nil
+}
+
+// GetCertificate implements tls.Config.GetCertificate so the unlock listener
+// serves the latest rotated certificate without restarting.
+func (s *Server) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	cert, err := s.EnsureCert()
+	if err != nil {
+		return nil, err
+	}
+	return &cert, nil
+}
 
 // ServeRegister runs on the trusted internal network over plain HTTP.
 // Clients deposit their secret share here before rebooting; the server
-// returns its own certificate so the client can pin it for the mTLS unlock.
-func ServeRegister(ctx context.Context, cert tls.Certificate, addr string, v6 bool) error {
+// returns its current certificate so the client can pin it and read its
+// live unlock IP from the certificate's SAN.
+func (s *Server) ServeRegister(ctx context.Context, addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/register/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -67,21 +123,12 @@ func ServeRegister(ctx context.Context, cert tls.Certificate, addr string, v6 bo
 			return
 		}
 
-		// Reject duplicates: each fingerprint is single-use, so a second
-		// registration with the same fingerprint means something is wrong.
-		mu.Lock()
-		if _, exists := stored[Fingerprint(fp)]; exists {
-			mu.Unlock()
-			log.Printf("register: rejected duplicate fingerprint: %x", fp)
-			http.Error(w, "duplicate registration", http.StatusConflict)
+		cert, err := s.EnsureCert()
+		if err != nil {
+			log.Printf("register: ensure certificate: %v", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		stored[Fingerprint(fp)] = &Entry{
-			secret,
-			remote,
-			time.Now(),
-		}
-		mu.Unlock()
 
 		certPem, err := EncodeCertificate(cert.Certificate[0])
 		if err != nil {
@@ -89,6 +136,22 @@ func ServeRegister(ctx context.Context, cert tls.Certificate, addr string, v6 bo
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+
+		// Reject duplicates: each fingerprint is single-use, so a second
+		// registration with the same fingerprint means something is wrong.
+		s.mu.Lock()
+		if _, exists := s.stored[Fingerprint(fp)]; exists {
+			s.mu.Unlock()
+			log.Printf("register: rejected duplicate fingerprint: %x", fp)
+			http.Error(w, "duplicate registration", http.StatusConflict)
+			return
+		}
+		s.stored[Fingerprint(fp)] = &Entry{
+			secret: secret,
+			remote: remote,
+			when:   time.Now(),
+		}
+		s.mu.Unlock()
 
 		log.Printf("register: remote=%s fingerprint=%x", r.RemoteAddr, fp)
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -99,7 +162,7 @@ func ServeRegister(ctx context.Context, cert tls.Certificate, addr string, v6 bo
 		}
 	})
 
-	ln, err := listen(ctx, addr, v6)
+	ln, err := listen(ctx, addr)
 	if err != nil {
 		return err
 	}
@@ -110,7 +173,7 @@ func ServeRegister(ctx context.Context, cert tls.Certificate, addr string, v6 bo
 // ServeUnlock runs on the external/public network over mTLS.
 // The client authenticates with the ephemeral cert it generated during prepare;
 // the server identifies it by the cert's fingerprint and returns the stored share.
-func ServeUnlock(ctx context.Context, ttl time.Duration, cert tls.Certificate, addr string, v6 bool) error {
+func (s *Server) ServeUnlock(ctx context.Context, ttl time.Duration, addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/unlock", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -123,15 +186,15 @@ func ServeUnlock(ctx context.Context, ttl time.Duration, cert tls.Certificate, a
 
 		// Delete-on-read: each share can only be retrieved once.
 		// This limits the window for replay if the TLS session is somehow compromised.
-		mu.Lock()
-		entry, found := stored[fp]
+		s.mu.Lock()
+		entry, found := s.stored[fp]
 		if found {
-			delete(stored, fp)
+			delete(s.stored, fp)
+			if time.Since(entry.when) > ttl {
+				found = false
+			}
 		}
-		if time.Since(entry.when) > ttl {
-			found = false
-		}
-		mu.Unlock()
+		s.mu.Unlock()
 
 		if !found {
 			log.Printf("unlock: rejected, no entry for %x", fp)
@@ -167,7 +230,7 @@ func ServeUnlock(ctx context.Context, ttl time.Duration, cert tls.Certificate, a
 		}
 	})
 
-	ln, err := listen(ctx, addr, v6)
+	ln, err := listen(ctx, addr)
 	if err != nil {
 		return err
 	}
@@ -175,7 +238,7 @@ func ServeUnlock(ctx context.Context, ttl time.Duration, cert tls.Certificate, a
 	return (&http.Server{
 		Handler: mux,
 		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{cert},
+			GetCertificate: s.GetCertificate,
 			// RequireAnyClientCert, not RequireAndVerify -- the client certs are
 			// self-signed, so there's no CA to verify against. Authentication is
 			// done by matching the cert fingerprint to a registered entry instead.
@@ -185,17 +248,17 @@ func ServeUnlock(ctx context.Context, ttl time.Duration, cert tls.Certificate, a
 	}).ServeTLS(ln, "", "")
 }
 
-func CleanupEntries(ttl time.Duration) int {
+func (s *Server) CleanupEntries(ttl time.Duration) int {
 	count := 0
 
-	mu.Lock()
-	for fp, entry := range stored {
+	s.mu.Lock()
+	for fp, entry := range s.stored {
 		if time.Since(entry.when) > ttl {
-			delete(stored, fp)
+			delete(s.stored, fp)
 			count++
 		}
 	}
-	mu.Unlock()
+	s.mu.Unlock()
 
 	return count
 }
@@ -203,12 +266,17 @@ func CleanupEntries(ttl time.Duration) int {
 // listen creates a TCP listener with IP_FREEBIND / IPV6_FREEBIND so the server
 // can bind to an address before the interface is fully configured. This lets the
 // service start early at boot, even before the network stack has assigned IPs.
-func listen(ctx context.Context, addr string, v6 bool) (net.Listener, error) {
-	var network string
+func listen(ctx context.Context, addr string) (net.Listener, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ip := net.ParseIP(host)
+	v6 := ip != nil && ip.To4() == nil
+
+	network := "tcp"
 	if v6 {
 		network = "tcp6"
-	} else {
-		network = "tcp"
 	}
 
 	return (&net.ListenConfig{
